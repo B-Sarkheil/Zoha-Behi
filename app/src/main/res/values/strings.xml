@@ -55,4 +55,13 @@
     <string name="edit_album">Edit album</string>
     <string name="album_updated">Album updated</string>
     <string name="select_all">Select all</string>
+    <string name="info">Info</string>
+    <string name="info_title">Photo info</string>
+    <string name="info_name">Name</string>
+    <string name="info_size">Size</string>
+    <string name="info_dimensions">Dimensions</string>
+    <string name="info_type">Type</string>
+    <string name="info_uploaded">Uploaded</string>
+    <string name="info_unknown">Unknown</string>
+    <string name="close">Close</string>
 </resources>

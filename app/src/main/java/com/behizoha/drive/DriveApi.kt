@@ -86,6 +86,8 @@ data class B2File(
     val action: String? = null,
     val contentType: String? = null,
     val uploadTimestamp: Long? = null,
+    val uploadTimestamp: Long? = null,
+    val contentLength: Long? = null,
     val fileInfo: Map<String, String>? = null
 )
 

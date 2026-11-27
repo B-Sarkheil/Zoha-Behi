@@ -38,6 +38,12 @@ import java.util.UUID
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.text.format.Formatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class ViewerActivity : AppCompatActivity() {
 
@@ -189,6 +195,10 @@ class ViewerActivity : AppCompatActivity() {
                 confirmDelete()
                 true
             }
+            R.id.action_info -> {
+                showInfo()
+                true
+            }
             else -> super.onOptionsItemSelected(item)
         }
     }
@@ -319,6 +329,89 @@ class ViewerActivity : AppCompatActivity() {
                 }
             })
             .into(image)
+    }
+
+    /** Shows name, size, dimensions, type and upload time of the current photo. */
+    private fun showInfo() {
+        val currentId = fileId
+        val currentName = fileName
+        val model = AuthImageLoader.model(currentId)
+        val progressDialog = Ui.progress(this, getString(R.string.loading))
+        lifecycleScope.launch {
+            try {
+                val info = DriveRepo.fileInfo(currentId)
+                val dimensions = withContext(Dispatchers.IO) { readDimensions(model) }
+                val unknown = getString(R.string.info_unknown)
+
+                val size = info.contentLength?.let {
+                    Formatter.formatShortFileSize(this@ViewerActivity, it) + " ($it bytes)"
+                } ?: unknown
+
+                val uploaded = info.uploadTimestamp?.let { ts ->
+                    val cal = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+                    val (jy, jm, jd) = JalaliDate.fromGregorian(
+                        cal.get(java.util.Calendar.YEAR),
+                        cal.get(java.util.Calendar.MONTH) + 1,
+                        cal.get(java.util.Calendar.DAY_OF_MONTH)
+                    )
+                    "%04d/%02d/%02d %02d:%02d".format(
+                        jy, jm, jd,
+                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                        cal.get(java.util.Calendar.MINUTE)
+                    )
+                } ?: unknown
+
+                val message = listOf(
+                    getString(R.string.info_name) + ": " + currentName,
+                    getString(R.string.info_size) + ": " + size,
+                    getString(R.string.info_dimensions) + ": " + (dimensions ?: unknown),
+                    getString(R.string.info_type) + ": " + (info.contentType ?: unknown),
+                    getString(R.string.info_uploaded) + ": " + uploaded
+                ).joinToString("\n\n")
+
+                progressDialog.dismiss()
+                AlertDialog.Builder(this@ViewerActivity)
+                    .setTitle(R.string.info_title)
+                    .setMessage(message)
+                    .setPositiveButton(R.string.close, null)
+                    .show()
+            } catch (e: CancellationException) {
+                progressDialog.dismiss()
+                throw e
+            } catch (e: Exception) {
+                progressDialog.dismiss()
+                reportError(R.string.comments_load_failed, e)
+            }
+        }
+    }
+
+    /** Reads the real pixel size from the cached original file (EXIF rotation is respected). */
+    private fun readDimensions(model: Any): String? = try {
+        val file: File = Glide.with(applicationContext).downloadOnly().load(model).submit().get()
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        var w = opts.outWidth
+        var h = opts.outHeight
+        if (w <= 0 || h <= 0) {
+            null
+        } else {
+            val orientation = try {
+                ExifInterface(file.absolutePath)
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (e: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE
+            ) {
+                val t = w; w = h; h = t
+            }
+            "%d × %d px (%.1f MP)".format(w, h, w.toLong() * h / 1_000_000.0)
+        }
+    } catch (e: Exception) {
+        null
     }
 
     private fun confirmDelete() {

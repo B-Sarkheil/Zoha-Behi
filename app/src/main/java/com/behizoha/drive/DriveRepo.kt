@@ -484,6 +484,13 @@ object DriveRepo {
         remaining
     }
 
+    /** Returns the B2 metadata (size, type, upload time) of one file. */
+    suspend fun fileInfo(fileId: String): B2File = authed { s ->
+        api.getFileInfo(
+            s.apiUrl + "/b2api/v2/b2_get_file_info", s.token, FileInfoRequest(fileId)
+        )
+    }
+
     private fun commentsFileName(folderId: String, name: String): String =
         "$folderId$COMMENTS_DIR/$name.json"
 
