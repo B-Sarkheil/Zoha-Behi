@@ -234,7 +234,8 @@ class FolderAdapter(
         if (parts.isEmpty()) {
             holder.meta.visibility = View.GONE
         } else {
-            holder.meta.text = parts.joinToString("   ")
+            // Prefix with an RTL mark so the line keeps the same direction with or without a location.
+            holder.meta.text = "\u200F" + parts.joinToString("   ")
             holder.meta.visibility = View.VISIBLE
         }
 
