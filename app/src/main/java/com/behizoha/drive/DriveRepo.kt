@@ -264,8 +264,32 @@ object DriveRepo {
             updateFolderInfo(oldPrefix, date, location)
             return true
         }
-        return renameFolder(oldPrefix, newPrefix, date, location)
+
+        // Remember the current album order before renaming, so the renamed album keeps its position.
+        val orderBefore: List<String> = try {
+            folders(context).mapNotNull { it.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ignored: Exception) {
+            emptyList()
+        }
+
+        val renamed = renameFolder(oldPrefix, newPrefix, date, location)
+
+        // Replace the old prefix with the new one at the same index (best effort).
+        if (renamed && orderBefore.contains(oldPrefix)) {
+            try {
+                val newOrder = orderBefore.map { if (it == oldPrefix) newPrefix else it }
+                saveFolderOrder(context, newOrder)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (ignored: Exception) {
+                // The album is already renamed; if saving the order fails it just appears at the end.
+            }
+        }
+        return renamed
     }
+
 
     /** Rewrites the placeholder of an album with new date/location and removes the old version. */
     private suspend fun updateFolderInfo(prefix: String, date: String, location: String) {
