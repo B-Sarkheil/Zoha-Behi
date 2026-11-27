@@ -23,8 +23,12 @@ data class DriveFile(
     // Full stored name without the album prefix (keeps the timestamp). Unique per photo.
     val storedName: String? = null,
     // Number of comments on this photo (images only).
-    val commentCount: Int = 0
-)
+    val commentCount: Int = 0,
+    // B2 fileId of the generated thumbnail (videos only).
+    val thumbId: String? = null
+) {
+    val isVideo: Boolean get() = mimeType?.startsWith("video/") == true
+}
 
 /** Comment on an image. */
 data class Comment(

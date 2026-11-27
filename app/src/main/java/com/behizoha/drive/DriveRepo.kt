@@ -20,6 +20,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import okhttp3.MediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import okio.source
+import java.io.ByteArrayOutputStream
 
 /**
  * Backblaze B2 backed repository.
@@ -39,9 +46,9 @@ object DriveRepo {
     private const val INFO_COMMENT_COUNT = "comment-count"
     private const val COMMENTS_DIR = ".comments"
     private val STAMP = Regex("^\\d{13}_")
-
     private val api: DriveApi get() = B2Http.api
     private val http get() = B2Http.client
+    private const val THUMBS_DIR = ".thumbs"
 
     fun mediaUrl(fileId: String): String {
         val base = TokenManager.downloadUrl() ?: ""
@@ -138,9 +145,16 @@ object DriveRepo {
             val files = listAll(s, folderId)
             val photos = sortPhotos(files.filter(::isImage), orderFor(s, files, folderId + ORDER_FILE))
             val info = files.firstOrNull { it.fileName == folderId + PLACEHOLDER }?.fileInfo
+            val first = photos.firstOrNull()
+            // A video cover uses its generated thumbnail.
+            val coverId = when {
+                first == null -> null
+                isVideo(first) -> thumbIds(s, folderId)[(first.fileName ?: "").removePrefix(folderId)]
+                else -> first.fileId
+            }
             FolderStats(
                 count = photos.size,
-                coverId = photos.firstOrNull()?.fileId,
+                coverId = coverId,
                 date = infoValue(info, INFO_DATE),
                 location = infoValue(info, INFO_LOCATION)
             )
@@ -150,21 +164,42 @@ object DriveRepo {
         authed { s ->
             val files = listAll(s, folderId)
             val counts = commentCounts(s, folderId)
-            sortPhotos(files.filter(::isImage), orderFor(s, files, folderId + ORDER_FILE))
-                .map {
-                    val stored = (it.fileName ?: "").removePrefix(folderId)
-                    val display = stored.replaceFirst(STAMP, "")
-                    DriveFile(
-                        id = it.fileId,
-                        name = display,
-                        storedName = stored,
-                        mimeType = it.contentType,
-                        createdTime = iso(it.uploadTimestamp),
-                        // New key first, then the legacy key (name without timestamp).
-                        commentCount = counts[stored] ?: counts[display] ?: 0
-                    )
-                }
+            val media = sortPhotos(files.filter(::isImage), orderFor(s, files, folderId + ORDER_FILE))
+            val thumbs = if (media.any(::isVideo)) thumbIds(s, folderId) else emptyMap()
+            media.map {
+                val stored = (it.fileName ?: "").removePrefix(folderId)
+                val display = stored.replaceFirst(STAMP, "")
+                DriveFile(
+                    id = it.fileId,
+                    name = display,
+                    storedName = stored,
+                    mimeType = it.contentType,
+                    createdTime = iso(it.uploadTimestamp),
+                    commentCount = counts[stored] ?: counts[display] ?: 0,
+                    thumbId = if (isVideo(it)) thumbs[stored] else null
+                )
+            }
         }
+
+    /** Maps the stored media name (without album prefix) to the fileId of its thumbnail. */
+    private suspend fun thumbIds(s: B2Session, folderId: String): Map<String, String> {
+        val prefix = folderId + THUMBS_DIR + "/"
+        val files = try {
+            listAll(s, prefix, limit = 10_000, delimiter = null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return emptyMap()
+        }
+        val out = HashMap<String, String>()
+        for (f in files) {
+            val name = f.fileName ?: continue
+            val id = f.fileId ?: continue
+            if (f.action != "upload") continue
+            out[name.removePrefix(prefix).removeSuffix(".jpg")] = id
+        }
+        return out
+    }
 
     /**
      * Comment counts for one album, keyed by the comments key (stored name or legacy name).
@@ -203,12 +238,86 @@ object DriveRepo {
         val resolver: ContentResolver = context.applicationContext.contentResolver
         val name = displayName(resolver, uri) ?: "photo_${System.currentTimeMillis()}.jpg"
         val mime = resolver.getType(uri) ?: "image/jpeg"
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw java.io.IOException("Could not read the selected file")
         // Timestamp prefix avoids name collisions between two phones (e.g. IMG_0001.jpg).
-        val fullName = folderId + System.currentTimeMillis() + "_" + name
-        val stored = putFile(fullName, mime, bytes)
+        val stamped = System.currentTimeMillis().toString() + "_" + name
+        val fullName = folderId + stamped
+
+        val size = withContext(Dispatchers.IO) { fileSize(resolver, uri) }
+        val stored = if (size > 0) {
+            // Streamed from the Uri: large videos are never loaded into memory.
+            putBody(fullName, UriRequestBody(resolver, uri, mime, size))
+        } else {
+            val bytes = withContext(Dispatchers.IO) {
+                resolver.openInputStream(uri)?.use { it.readBytes() }
+            } ?: throw java.io.IOException("Could not read the selected file")
+            putFile(fullName, mime, bytes)
+        }
+        if (mime.startsWith("video/")) {
+            uploadVideoThumb(context, folderId + THUMBS_DIR + "/" + stamped + ".jpg", uri)
+        }
         return DriveFile(id = stored.fileId, name = name, mimeType = mime)
+    }
+
+    /** Best effort: a failed thumbnail never fails the video upload. */
+    private suspend fun uploadVideoThumb(context: Context, thumbName: String, uri: Uri) {
+        try {
+            val jpeg = withContext(Dispatchers.IO) { videoThumbnail(context, uri) } ?: return
+            putFile(thumbName, "image/jpeg", jpeg)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (ignored: Exception) {
+        }
+    }
+
+    private fun videoThumbnail(context: Context, uri: Uri): ByteArray? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0)
+                ?: return null
+            val scale = 640f / maxOf(frame.width, frame.height)
+            val bmp = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * scale).toInt().coerceAtLeast(1),
+                    (frame.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else frame
+            ByteArrayOutputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                out.toByteArray()
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    /** File size in bytes, or -1 if unknown. */
+    private fun fileSize(resolver: ContentResolver, uri: Uri): Long {
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (i >= 0 && !c.isNull(i)) {
+                        val v = c.getLong(i)
+                        if (v > 0) return v
+                    }
+                }
+            }
+        } catch (ignored: Exception) {
+        }
+        return try {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        } catch (e: Exception) {
+            -1L
+        }
     }
 
     suspend fun createFolder(
@@ -434,24 +543,31 @@ object DriveRepo {
                 s.apiUrl + "/b2api/v2/b2_delete_file_version", s.token,
                 DeleteRequest(fileName, fileId)
             )
-            // Also remove this photo's comments file (best effort) so it does not stay orphaned.
-            try {
-                val slash = fileName.lastIndexOf('/')
-                val prefix = if (slash >= 0) fileName.substring(0, slash + 1) else ""
-                val commentsName = commentsFileName(prefix, fileName.substring(slash + 1))
-                val found = listAll(s, commentsName, limit = 10, delimiter = null)
-                    .filter { it.fileName == commentsName }
-                for (c in found) {
-                    val cid = c.fileId ?: continue
-                    api.deleteFileVersion(
-                        s.apiUrl + "/b2api/v2/b2_delete_file_version", s.token,
-                        DeleteRequest(commentsName, cid)
-                    )
+            val slash = fileName.lastIndexOf('/')
+            val prefix = if (slash >= 0) fileName.substring(0, slash + 1) else ""
+            val shortName = fileName.substring(slash + 1)
+            // Also remove this photo's comments file and video thumbnail (best effort).
+            val related = listOf(
+                commentsFileName(prefix, shortName),
+                prefix + THUMBS_DIR + "/" + shortName + ".jpg"
+            )
+            for (relatedName in related) {
+                try {
+                    val found = listAll(s, relatedName, limit = 10, delimiter = null)
+                        .filter { it.fileName == relatedName }
+                    for (c in found) {
+                        val cid = c.fileId ?: continue
+                        api.deleteFileVersion(
+                            s.apiUrl + "/b2api/v2/b2_delete_file_version", s.token,
+                            DeleteRequest(relatedName, cid)
+                        )
+                    }
+                } catch (ignored: Exception) {
                 }
-            } catch (ignored: Exception) {
             }
         }
     }
+
 
     private suspend fun deleteFolder(prefix: String) {
         authed { s ->
@@ -593,6 +709,12 @@ object DriveRepo {
         mime: String,
         bytes: ByteArray,
         extraHeaders: Map<String, String> = emptyMap()
+    ): B2File = putBody(fileName, bytes.toRequestBody(mime.toMediaTypeOrNull()), extraHeaders)
+
+    private suspend fun putBody(
+        fileName: String,
+        body: RequestBody,
+        extraHeaders: Map<String, String> = emptyMap()
     ): B2File {
         var lastError: Exception? = null
         repeat(3) { attempt ->
@@ -607,7 +729,7 @@ object DriveRepo {
                         encodeName(fileName),
                         "do_not_verify",
                         extraHeaders,
-                        bytes.toRequestBody(mime.toMediaTypeOrNull())
+                        body
                     )
                 }
             } catch (e: CancellationException) {
@@ -645,8 +767,15 @@ object DriveRepo {
         return out
     }
 
-    private fun isImage(f: B2File): Boolean =
-        f.action == "upload" && f.contentType?.startsWith("image/") == true
+    /** Photos and videos stored directly in the album (thumbnails and comments are excluded). */
+    private fun isImage(f: B2File): Boolean {
+        val type = f.contentType ?: return false
+        if (f.action != "upload") return false
+        if ((f.fileName ?: "").contains("/$THUMBS_DIR/")) return false
+        return type.startsWith("image/") || type.startsWith("video/")
+    }
+
+    private fun isVideo(f: B2File): Boolean = f.contentType?.startsWith("video/") == true
 
     private fun encodeName(name: String): String =
         URLEncoder.encode(name, "UTF-8").replace("+", "%20").replace("%2F", "/")
@@ -699,5 +828,22 @@ object DriveRepo {
                 throw e
             }
         }
+    }
+}
+
+
+/** Streams a content Uri straight to the network (no full copy in memory). */
+private class UriRequestBody(
+    private val resolver: ContentResolver,
+    private val uri: Uri,
+    private val mime: String,
+    private val size: Long
+) : RequestBody() {
+    override fun contentType(): MediaType? = mime.toMediaTypeOrNull()
+    override fun contentLength(): Long = size
+    override fun writeTo(sink: BufferedSink) {
+        val input = resolver.openInputStream(uri)
+            ?: throw java.io.IOException("Could not read the selected file")
+        input.use { sink.writeAll(it.source()) }
     }
 }

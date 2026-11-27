@@ -190,6 +190,7 @@ class ImageListActivity : AppCompatActivity() {
                     ViewerActivity.EXTRA_STORED_NAMES,
                     ArrayList(items.map { it.storedName ?: it.name ?: "" })
                 )
+                .putStringArrayListExtra(ViewerActivity.EXTRA_MIMES, ArrayList(items.map { it.mimeType ?: "" }))
                 .putExtra(ViewerActivity.EXTRA_INDEX, index),
             RC_VIEWER
         )
@@ -216,7 +217,8 @@ class ImageListActivity : AppCompatActivity() {
     private fun pickImages() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
         startActivityForResult(

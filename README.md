@@ -123,7 +123,7 @@ uses `@mipmap/ic_launcher`.
 ## Project structure
 
 ```
-app/src/main/java/com/behi/zoha/
+app/src/main/java/com/behizoha/
 ├── SignInActivity.kt         # launcher screen, continues to the album list
 ├── FolderActivity.kt         # album list, new/edit album dialogs, album reorder mode
 ├── FolderAdapter.kt          # album cards (cover, name, date/location, count, drag handle)

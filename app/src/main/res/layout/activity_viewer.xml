@@ -11,6 +11,14 @@
         android:layout_height="match_parent"
         android:contentDescription="@string/app_name" />
 
+    <VideoView
+        android:id="@+id/video"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:layout_marginBottom="56dp"
+        android:visibility="gone" />
+
     <ProgressBar
         android:id="@+id/progress"
         android:layout_width="wrap_content"

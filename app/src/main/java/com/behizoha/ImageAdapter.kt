@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.behi.zoha.drive.DriveFile
 import com.google.android.material.imageview.ShapeableImageView
+import com.bumptech.glide.Glide
 
 class ImageAdapter(
     private val onOpen: (DriveFile) -> Unit,
@@ -112,6 +113,7 @@ class ImageAdapter(
         val commentCount: TextView = view.findViewById(R.id.commentCount)
         val check: CheckBox = view.findViewById(R.id.check)
         val handle: ImageView = view.findViewById(R.id.handle)
+        val play: ImageView = view.findViewById(R.id.play)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -129,7 +131,14 @@ class ImageAdapter(
         val uploadDate = item.createdTime?.take(10)
         holder.date.text = if (uploadDate.isNullOrEmpty()) "" else "upload date: $uploadDate"
         holder.commentCount.text = item.commentCount.toString()
-        item.id?.let { AuthImageLoader.load(holder.thumb, it) }
+        val thumbSource = if (item.isVideo) item.thumbId else item.id
+        if (thumbSource != null) {
+            AuthImageLoader.load(holder.thumb, thumbSource)
+        } else {
+            Glide.with(holder.thumb).clear(holder.thumb)
+            holder.thumb.setImageResource(R.drawable.ic_photo)
+        }
+        holder.play.visibility = if (item.isVideo) View.VISIBLE else View.GONE
 
         val isSelected = selected.contains(item.id)
         // ContextCompat keeps this working on API 21-22 (Context.getColor needs API 23).

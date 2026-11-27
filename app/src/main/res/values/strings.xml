@@ -16,7 +16,8 @@
     <string name="uploading">Uploading %1$d of %2$d…</string>
     <string name="uploaded">Uploaded %d picture(s)</string>
     <string name="upload_failed">Upload failed: %s</string>
-    <string name="add">Add pictures</string>
+    <string name="add">Add photos or videos</string>
+    <string name="video_play_failed">Could not play this video</string>
     <string name="error_generic">Error: %s</string>
     <string name="selected_count">%d selected</string>
     <string name="untitled">Untitled</string>

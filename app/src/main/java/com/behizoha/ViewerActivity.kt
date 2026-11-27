@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.LayoutInflater
@@ -14,8 +15,10 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.MediaController
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -40,6 +43,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.text.format.Formatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,6 +61,7 @@ class ViewerActivity : AppCompatActivity() {
         const val EXTRA_IDS = "ids"
         const val EXTRA_NAMES = "names"
         const val EXTRA_STORED_NAMES = "stored_names"
+        const val EXTRA_MIMES = "mimes"
         const val EXTRA_INDEX = "index"
     }
 
@@ -79,8 +84,12 @@ class ViewerActivity : AppCompatActivity() {
     private var ids: List<String> = emptyList()
     private var names: List<String> = emptyList()
     private var storedNames: List<String> = emptyList()
+    private var mimes: List<String> = emptyList()
     private var index = 0
     private lateinit var image: ZoomImageView
+    private lateinit var video: VideoView
+    private lateinit var mediaController: MediaController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_viewer)
@@ -91,11 +100,15 @@ class ViewerActivity : AppCompatActivity() {
         title = fileName
 
         image = findViewById(R.id.image)
+        video = findViewById(R.id.video)
         progress = findViewById(R.id.progress)
+        mediaController = MediaController(this)
+        video.setMediaController(mediaController)
 
         ids = intent.getStringArrayListExtra(EXTRA_IDS) ?: arrayListOf(fileId)
         names = intent.getStringArrayListExtra(EXTRA_NAMES) ?: arrayListOf(fileName)
         storedNames = intent.getStringArrayListExtra(EXTRA_STORED_NAMES) ?: arrayListOf(storedName)
+        mimes = intent.getStringArrayListExtra(EXTRA_MIMES) ?: arrayListOf("")
         index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, ids.size - 1)
 
         // Swipe left = next photo, swipe right = previous photo (only when the picture is not zoomed).
@@ -109,6 +122,34 @@ class ViewerActivity : AppCompatActivity() {
                 behavior.state = BottomSheetBehavior.STATE_COLLAPSED
             }
         }
+
+        // Videos: swipe left/right switches item, tap closes the comments sheet or toggles the video controls.
+        val videoGestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                if (behavior.state == BottomSheetBehavior.STATE_EXPANDED) {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.hideSoftInputFromWindow(video.windowToken, 0)
+                    behavior.state = BottomSheetBehavior.STATE_COLLAPSED
+                } else if (mediaController.isShowing) {
+                    mediaController.hide()
+                } else {
+                    mediaController.show(3000)
+                }
+                return true
+            }
+
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (Math.abs(dx) < 120 || Math.abs(dx) < Math.abs(dy)) return false
+                showAt(if (dx < 0) index + 1 else index - 1)
+                return true
+            }
+        })
+        video.setOnTouchListener { _, ev -> videoGestures.onTouchEvent(ev) }
 
         // The sheet stays collapsed to its header (peek height set in the layout); tap the header to open.
         behavior = BottomSheetBehavior.from(findViewById<View>(R.id.bottomSheet))
@@ -139,9 +180,21 @@ class ViewerActivity : AppCompatActivity() {
                 TokenManager.get(this@ViewerActivity)
             } catch (ignored: Exception) {
             }
-            showImage(image, progress)
+            showMedia()
             loadComments()
         }
+    }
+
+    private fun isVideoAt(i: Int): Boolean = mimes.getOrNull(i)?.startsWith("video/") == true
+
+    override fun onPause() {
+        super.onPause()
+        if (isVideoAt(index) && video.isPlaying) video.pause()
+    }
+
+    override fun onDestroy() {
+        video.stopPlayback()
+        super.onDestroy()
     }
 
     // ---- Comment author (name is stored per phone) ----
@@ -298,11 +351,42 @@ class ViewerActivity : AppCompatActivity() {
         comments = emptyList()
         renderComments()
         progress.visibility = View.VISIBLE
-        showImage(image, progress)
+        showMedia()
         loadComments()
     }
 
-    private fun showImage(image: ImageView, progress: ProgressBar) {
+    /** Shows the current item as a photo or as a video, depending on its type. */
+    private fun showMedia() {
+        if (isVideoAt(index)) showVideo() else showPhoto()
+    }
+
+    private fun showVideo() {
+        mediaController.hide()
+        Glide.with(this).clear(image)
+        image.visibility = View.GONE
+        video.stopPlayback()
+        video.visibility = View.VISIBLE
+        progress.visibility = View.VISIBLE
+
+        video.setOnPreparedListener {
+            progress.visibility = View.GONE
+            video.start()
+        }
+        video.setOnErrorListener { _, _, _ ->
+            progress.visibility = View.GONE
+            Ui.toast(this, getString(R.string.video_play_failed))
+            true
+        }
+        // B2 expects the raw token in the Authorization header (no "Bearer" prefix).
+        val token = TokenManager.peek()
+        val headers = if (token != null) mapOf("Authorization" to token) else emptyMap()
+        video.setVideoURI(Uri.parse(DriveRepo.mediaUrl(fileId)), headers)
+    }
+
+    private fun showPhoto() {
+        video.stopPlayback()
+        video.visibility = View.GONE
+        image.visibility = View.VISIBLE
         Glide.with(this)
             .load(AuthImageLoader.model(fileId))
             .override(2400, 2400)
@@ -335,12 +419,15 @@ class ViewerActivity : AppCompatActivity() {
     private fun showInfo() {
         val currentId = fileId
         val currentName = fileName
+        val isVideo = isVideoAt(index)
         val model = AuthImageLoader.model(currentId)
         val progressDialog = Ui.progress(this, getString(R.string.loading))
         lifecycleScope.launch {
             try {
                 val info = DriveRepo.fileInfo(currentId)
-                val dimensions = withContext(Dispatchers.IO) { readDimensions(model) }
+                val dimensions = withContext(Dispatchers.IO) {
+                    if (isVideo) readVideoDimensions(currentId) else readDimensions(model)
+                }
                 val unknown = getString(R.string.info_unknown)
 
                 val size = info.contentLength?.let {
@@ -412,6 +499,33 @@ class ViewerActivity : AppCompatActivity() {
         }
     } catch (e: Exception) {
         null
+    }
+
+    /** Reads video size through range requests (the whole video is not downloaded). */
+    private fun readVideoDimensions(id: String): String? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val headers = TokenManager.peek()?.let { mapOf("Authorization" to it) } ?: emptyMap()
+            retriever.setDataSource(DriveRepo.mediaUrl(id), headers)
+            var w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            var h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (w <= 0 || h <= 0) {
+                null
+            } else {
+                if (rotation == 90 || rotation == 270) {
+                    val t = w; w = h; h = t
+                }
+                "%d × %d px (%.1f MP)".format(w, h, w.toLong() * h / 1_000_000.0)
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     private fun confirmDelete() {
